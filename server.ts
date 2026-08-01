@@ -44,9 +44,9 @@ function getFirestoreInstance() {
             projectId: cfg.projectId,
           });
         }
-        const dbId = cfg.firestoreDatabaseId || 'ai-studio-executivestoread-114d540f-44ee-4d09-98a1-1dccddbc8490';
-        firestoreDb = getAdminFirestore(dbId);
-        console.log('Firebase Firestore initialized with project:', cfg.projectId, 'db:', dbId);
+        const dbId = cfg.firestoreDatabaseId && cfg.firestoreDatabaseId !== '(default)' ? cfg.firestoreDatabaseId : undefined;
+        firestoreDb = dbId ? getAdminFirestore(dbId) : getAdminFirestore();
+        console.log('Firebase Firestore initialized with project:', cfg.projectId, 'db:', dbId || '(default)');
       }
     }
   } catch (err) {
@@ -57,12 +57,56 @@ function getFirestoreInstance() {
 
 // Load backup sheet data
 const backupFilePath = path.join(process.cwd(), 'src', 'data', 'sheetBackup.json');
-let rawSheetData: any = { authen: [], qs: [], hyp: [], bcm: [], ab: [] };
+let rawSheetData: any = { authen: [], qs: [], hyp: [], bcm: [], ab: [], evaluations: [] };
+
+async function syncFirestoreCollections() {
+  try {
+    const db = getFirestoreInstance();
+    if (!db) return;
+
+    // Load 'authen' collection from Firestore
+    const authenSnap = await db.collection('authen').get();
+    if (!authenSnap.empty) {
+      const docs: any[] = [];
+      authenSnap.forEach((doc: any) => docs.push({ id: doc.id, ...doc.data() }));
+      if (docs.length > 0) {
+        const storeMap = new Map<string, any>();
+        // First populate backup authen data
+        (rawSheetData.authen || []).forEach((r: any) => {
+          const code = String(r['Store ID'] || r['Store ID '] || r.storeCode || r.code || r.id || '').trim();
+          if (code) storeMap.set(code.toLowerCase(), r);
+        });
+        // Override/Add with Firestore docs so Firestore data takes priority
+        docs.forEach((d: any) => {
+          const code = String(d['Store ID'] || d['Store ID '] || d.storeCode || d.store_id || d.code || d.id || '').trim();
+          if (code) {
+            const existing = storeMap.get(code.toLowerCase()) || {};
+            storeMap.set(code.toLowerCase(), { ...existing, ...d });
+          }
+        });
+        rawSheetData.authen = Array.from(storeMap.values());
+      }
+    }
+
+    // Load 'evaluations' collection from Firestore
+    const evalSnap = await db.collection('evaluations').get();
+    if (!evalSnap.empty) {
+      const evalDocs: any[] = [];
+      evalSnap.forEach((doc: any) => evalDocs.push({ id: doc.id, ...doc.data() }));
+      if (evalDocs.length > 0) {
+        rawSheetData.evaluations = evalDocs;
+      }
+    }
+  } catch (err) {
+    console.warn('Error fetching authen/evaluations from Firestore:', err);
+  }
+}
 
 function loadSheetData() {
   if (fs.existsSync(backupFilePath)) {
     try {
-      rawSheetData = JSON.parse(fs.readFileSync(backupFilePath, 'utf-8'));
+      const loaded = JSON.parse(fs.readFileSync(backupFilePath, 'utf-8'));
+      rawSheetData = { evaluations: [], ...loaded };
     } catch (err) {
       console.error('Error reading sheetBackup.json:', err);
     }
@@ -79,14 +123,14 @@ function getStoresList(): Store[] {
   if (!rawSheetData || !rawSheetData.authen) return [];
   return rawSheetData.authen
     .map((r: any) => ({
-      format: String(r['Format'] || r.format || r.A || 'Hyper').trim(),
-      code: String(r['Store ID'] || r.code || r.B || '').trim(),
-      nameEn: String(r['Store Name_EN'] || r.nameEn || r.C || '').trim(),
-      nameTh: String(r['Store Name_TH'] || r.nameTh || r.D || '').trim(),
-      division: String(r['VP'] || r.division || r.E || '').trim(),
-      province: String(r['Province'] || r.province || r.F || '').trim(),
+      format: String(r['Format'] || r.format || r.FORMAT || r.A || 'Hyper').trim(),
+      code: String(r['Store ID'] || r['Store ID '] || r.storeCode || r.store_id || r.code || r.B || '').trim(),
+      nameEn: String(r['Store Name_EN'] || r['Store Name EN'] || r.storeNameEn || r.nameEn || r.C || '').trim(),
+      nameTh: String(r['Store Name_TH'] || r['Store Name TH'] || r.storeNameTh || r.nameTh || r.name || r.D || '').trim(),
+      division: String(r['VP'] || r.vp || r.division || r.Division || r.E || '').trim(),
+      province: String(r['Province'] || r.province || r.Province || r.F || '').trim(),
     }))
-    .filter((s: Store) => s.code && s.code !== 'Store ID');
+    .filter((s: Store) => s.code && s.code !== 'Store ID' && s.code !== 'storeCode');
 }
 
 // Parse QS questions dynamically
@@ -180,8 +224,9 @@ async function startServer() {
   });
 
   // Search/List Stores
-  app.get('/api/stores', (req, res) => {
+  app.get('/api/stores', async (req, res) => {
     loadSheetData();
+    await syncFirestoreCollections();
     const stores = getStoresList();
     const q = String(req.query.q || '').trim().toLowerCase();
     if (!q) {
@@ -200,8 +245,9 @@ async function startServer() {
   });
 
   // Store Dashboard Details
-  app.get('/api/store/:code', (req, res) => {
+  app.get('/api/store/:code', async (req, res) => {
     loadSheetData();
+    await syncFirestoreCollections();
     const storesList = getStoresList();
     const questionsList = getQuestionsList();
 
@@ -236,7 +282,10 @@ async function startServer() {
     if (store.format.toUpperCase() === 'BCM') sheetName = 'bcm';
     if (store.format.toUpperCase() === 'AB') sheetName = 'ab';
 
-    const sheetRows = rawSheetData[sheetName] || [];
+    const sheetRows = [
+      ...(rawSheetData[sheetName] || []),
+      ...(rawSheetData.evaluations || [])
+    ];
 
     // Filter store evaluation rows
     const storeEvalRows = sheetRows.filter((r: any) => {

@@ -1,12 +1,12 @@
 {
-  "projectId": "store-adopter2026",
-  "appId": "1:220627214992:web:27858bd68cc26759eaee15",
-  "apiKey": "AIzaSyCWFM81pjrgeV5XQJlMnm_b6PWtSwhbZXI",
-  "authDomain": "store-adopter2026.firebaseapp.com",
-  "firestoreDatabaseId": "ai-studio-executivestoread-114d540f-44ee-4d09-98a1-1dccddbc8490",
-  "storageBucket": "store-adopter2026.firebasestorage.app",
-  "messagingSenderId": "220627214992",
+  "projectId": "store-adopter-v2",
+  "appId": "1:30267128795:web:b369e4b5873ca1268c05fe",
+  "apiKey": "AIzaSyBgKCWh9hOTasWii1eYxTgal6NnE44FJIs",
+  "authDomain": "store-adopter-v2.firebaseapp.com",
+  "firestoreDatabaseId": "(default)",
+  "storageBucket": "store-adopter-v2.firebasestorage.app",
+  "messagingSenderId": "30267128795",
   "measurementId": "",
-  "oAuthClientId": "220627214992-lt577k6vf4jncod0lq2epupq3to3e3o1.apps.googleusercontent.com",
+  "oAuthClientId": "",
   "recaptchaSiteKey": ""
 }
