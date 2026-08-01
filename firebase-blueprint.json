@@ -1,0 +1,20 @@
+{
+  "entities": [
+    {
+      "name": "actionPlans",
+      "fields": [
+        { "name": "storeCode", "type": "string" },
+        { "name": "topicId", "type": "string" },
+        { "name": "topicTitle", "type": "string" },
+        { "name": "area", "type": "string" },
+        { "name": "reason", "type": "string" },
+        { "name": "assignee", "type": "string" },
+        { "name": "actionPlan", "type": "string" },
+        { "name": "status", "type": "string" },
+        { "name": "dueDate", "type": "string" },
+        { "name": "evidenceFiles", "type": "array" },
+        { "name": "updatedAt", "type": "string" }
+      ]
+    }
+  ]
+}
