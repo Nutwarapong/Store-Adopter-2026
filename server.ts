@@ -73,15 +73,21 @@ async function syncFirestoreCollections() {
         const storeMap = new Map<string, any>();
         // First populate backup authen data
         (rawSheetData.authen || []).forEach((r: any) => {
-          const code = String(r['Store ID'] || r['Store ID '] || r.storeCode || r.code || r.id || '').trim();
+          let code = String(r.storeCode || r['Store ID'] || r['Store ID '] || r.store_id || r.code || r.id || '').trim();
+          if (!code && r.id) {
+            code = String(r.id).replace(/^store_/, '').trim();
+          }
           if (code) storeMap.set(code.toLowerCase(), r);
         });
         // Override/Add with Firestore docs so Firestore data takes priority
         docs.forEach((d: any) => {
-          const code = String(d['Store ID'] || d['Store ID '] || d.storeCode || d.store_id || d.code || d.id || '').trim();
+          let code = String(d.storeCode || d['Store ID'] || d['Store ID '] || d.store_id || d.code || '').trim();
+          if (!code && d.id) {
+            code = String(d.id).replace(/^store_/, '').trim();
+          }
           if (code) {
             const existing = storeMap.get(code.toLowerCase()) || {};
-            storeMap.set(code.toLowerCase(), { ...existing, ...d });
+            storeMap.set(code.toLowerCase(), { ...existing, id: d.id, ...d, storeCode: code });
           }
         });
         rawSheetData.authen = Array.from(storeMap.values());
@@ -122,15 +128,69 @@ const actionPlansMap = new Map<string, ActionPlanItem>();
 function getStoresList(): Store[] {
   if (!rawSheetData || !rawSheetData.authen) return [];
   return rawSheetData.authen
-    .map((r: any) => ({
-      format: String(r['Format'] || r.format || r.FORMAT || r.A || 'Hyper').trim(),
-      code: String(r['Store ID'] || r['Store ID '] || r.storeCode || r.store_id || r.code || r.B || '').trim(),
-      nameEn: String(r['Store Name_EN'] || r['Store Name EN'] || r.storeNameEn || r.nameEn || r.C || '').trim(),
-      nameTh: String(r['Store Name_TH'] || r['Store Name TH'] || r.storeNameTh || r.nameTh || r.name || r.D || '').trim(),
-      division: String(r['VP'] || r.vp || r.division || r.Division || r.E || '').trim(),
-      province: String(r['Province'] || r.province || r.Province || r.F || '').trim(),
-    }))
+    .map((r: any) => {
+      let code = String(r.storeCode || r['Store ID'] || r['Store ID '] || r.store_id || r.code || r.B || '').trim();
+      if (!code && r.id) {
+        code = String(r.id).replace(/^store_/, '').trim();
+      }
+      const nameTh = String(r['Store Name_TH'] || r['Store Name TH'] || r.storeNameTh || r.nameTh || r.name || r.D || '').trim();
+      const nameEn = String(r['Store Name_EN'] || r['Store Name EN'] || r.storeNameEn || r.nameEn || r.C || '').trim();
+      const format = String(r['Format'] || r.format || r.FORMAT || r.A || 'Hyper').trim();
+      const division = String(r['VP'] || r.vp || r.division || r.Division || r.E || '').trim();
+      const province = String(r['Province'] || r.province || r.Province || r.F || '').trim();
+
+      return {
+        format,
+        code,
+        nameEn: nameEn || nameTh || `BigC Branch ${code}`,
+        nameTh: nameTh || nameEn || `บิ๊กซี สาขา ${code}`,
+        division,
+        province,
+      };
+    })
     .filter((s: Store) => s.code && s.code !== 'Store ID' && s.code !== 'storeCode');
+}
+
+// Query Firestore directly for a store by storeCode or Doc ID
+async function findStoreInFirestore(inputCode: string) {
+  const db = getFirestoreInstance();
+  if (!db) return null;
+  const cleanCode = inputCode.trim();
+  if (!cleanCode) return null;
+
+  try {
+    // 1. Check doc ID store_11101
+    let docRef = db.collection('authen').doc(`store_${cleanCode}`);
+    let docSnap = await docRef.get();
+    if (docSnap.exists) {
+      return { id: docSnap.id, ...docSnap.data() };
+    }
+
+    // 2. Check doc ID 11101 directly
+    docRef = db.collection('authen').doc(cleanCode);
+    docSnap = await docRef.get();
+    if (docSnap.exists) {
+      return { id: docSnap.id, ...docSnap.data() };
+    }
+
+    // 3. Query where storeCode == cleanCode
+    let querySnap = await db.collection('authen').where('storeCode', '==', cleanCode).get();
+    if (!querySnap.empty) {
+      const doc = querySnap.docs[0];
+      return { id: doc.id, ...doc.data() };
+    }
+
+    // 4. Query where Store ID == cleanCode
+    querySnap = await db.collection('authen').where('Store ID', '==', cleanCode).get();
+    if (!querySnap.empty) {
+      const doc = querySnap.docs[0];
+      return { id: doc.id, ...doc.data() };
+    }
+  } catch (err) {
+    console.warn(`Error finding store ${cleanCode} in Firestore:`, err);
+  }
+
+  return null;
 }
 
 // Parse QS questions dynamically
@@ -244,6 +304,60 @@ async function startServer() {
     res.json({ stores: filtered, total: filtered.length });
   });
 
+  // Login Verification Endpoint
+  app.post('/api/login', async (req, res) => {
+    try {
+      loadSheetData();
+      await syncFirestoreCollections();
+      const { storeCode } = req.body || {};
+      const code = String(storeCode || '').trim();
+      if (!code) {
+        return res.status(400).json({ success: false, message: 'กรุณาระบุรหัสสาขา' });
+      }
+
+      const storesList = getStoresList();
+      let store = storesList.find(
+        (s) => s.code.toLowerCase() === code.toLowerCase()
+      );
+
+      if (!store) {
+        const doc = await findStoreInFirestore(code);
+        if (doc) {
+          let scode = String(doc.storeCode || doc['Store ID'] || doc['Store ID '] || doc.code || code).trim();
+          const nameTh = String(doc['Store Name_TH'] || doc['Store Name TH'] || doc.storeNameTh || doc.nameTh || doc.name || `บิ๊กซี สาขา ${scode}`).trim();
+          const nameEn = String(doc['Store Name_EN'] || doc['Store Name EN'] || doc.storeNameEn || doc.nameEn || `BigC Branch ${scode}`).trim();
+          const format = String(doc.Format || doc.format || doc.FORMAT || 'Hyper').trim();
+          const division = String(doc.VP || doc.vp || doc.division || doc.Division || 'General Region').trim();
+          const province = String(doc.Province || doc.province || doc.Province || 'Thailand').trim();
+
+          store = {
+            code: scode,
+            nameTh,
+            nameEn,
+            format,
+            division,
+            province,
+          };
+        }
+      }
+
+      if (store) {
+        return res.json({
+          success: true,
+          store,
+        });
+      }
+
+      return res.status(404).json({
+        success: false,
+        message: 'รหัสสาขาไม่ถูกต้อง หากลืมรหัสสาขาหรือพบปัญหากรุณากดลิ้งด้านล่าง',
+      });
+    } catch (err) {
+      console.error('Error during login verification:', err);
+      return res.status(500).json({ success: false, message: 'เกิดข้อผิดพลาดในการเชื่อมต่อเซิร์ฟเวอร์' });
+    }
+  });
+
   // Store Dashboard Details
   app.get('/api/store/:code', async (req, res) => {
     loadSheetData();
@@ -258,6 +372,27 @@ async function startServer() {
     let store = storesList.find(
       (s) => s.code.toLowerCase() === code.toLowerCase() || (s.nameTh && s.nameTh.includes(code)) || (s.nameEn && s.nameEn.toLowerCase().includes(code.toLowerCase()))
     );
+
+    if (!store) {
+      const doc = await findStoreInFirestore(code);
+      if (doc) {
+        let scode = String(doc.storeCode || doc['Store ID'] || doc['Store ID '] || doc.code || code).trim();
+        const nameTh = String(doc['Store Name_TH'] || doc['Store Name TH'] || doc.storeNameTh || doc.nameTh || doc.name || `บิ๊กซี สาขา ${scode}`).trim();
+        const nameEn = String(doc['Store Name_EN'] || doc['Store Name EN'] || doc.storeNameEn || doc.nameEn || `BigC Branch ${scode}`).trim();
+        const format = String(doc.Format || doc.format || doc.FORMAT || 'Hyper').trim();
+        const division = String(doc.VP || doc.vp || doc.division || doc.Division || 'General Region').trim();
+        const province = String(doc.Province || doc.province || doc.Province || 'Thailand').trim();
+
+        store = {
+          code: scode,
+          nameTh,
+          nameEn,
+          format,
+          division,
+          province,
+        };
+      }
+    }
 
     // Dynamic metadata fallback if code not in authen list
     if (!store) {
